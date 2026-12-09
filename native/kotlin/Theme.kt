@@ -44,7 +44,31 @@ class Theme(
         "paper" to arrayOf("#FFFFFF", "#F0F0F0", "#000000", "#DDDDDD", "#0057D9", "#444444"),
         )
 
-        private fun lum(x: Int): Double = (0.299 * Color.red(x) + 0.587 * Color.green(x) + 0.114 * Color.blue(x)) / 255.0
+        fun lum(x: Int): Double = (0.299 * Color.red(x) + 0.587 * Color.green(x) + 0.114 * Color.blue(x)) / 255.0
+
+        /**
+         * Nudges [fg] towards white (dark background) or black (light background) until it is readable on [bg]
+         * (WCAG contrast >= [min]). The hue is kept for as long as possible, so lime stays lime, just darker on a light theme.
+         */
+        fun fit(fg: Int, bg: Int, min: Double = 4.5): Int {
+            val b = bg or (0xFF shl 24)
+            val c = fg or (0xFF shl 24)
+            if (androidx.core.graphics.ColorUtils.calculateContrast(c, b) >= min) return c
+            val target = if (lum(b) > 0.5) Color.BLACK else Color.WHITE
+            for (i in 1..20) {
+                val x = androidx.core.graphics.ColorUtils.blendARGB(c, target, i * 0.05f)
+                if (androidx.core.graphics.ColorUtils.calculateContrast(x, b) >= min) return x
+            }
+            return target
+        }
+
+        /** "#RRGGBB" / "RRGGBB" / "#RGB" -> opaque colour; null when blank or not a colour. */
+        fun parseHex(s: String): Int? {
+            var t = s.trim().removePrefix("#")
+            if (t.length == 3) t = t.map { "$it$it" }.joinToString("")
+            if (t.length != 6) return null
+            return try { Color.parseColor("#$t") or (0xFF shl 24) } catch (e: Exception) { null }
+        }
 
         private fun derive(bg: Int, key: Int, keyText: Int, special: Int, accent: Int, hint: Int, accentText: Int? = null): Theme {
             val at = accentText ?: if (lum(accent) > 0.6) c("#101114") else Color.WHITE

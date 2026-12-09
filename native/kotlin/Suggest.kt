@@ -2,7 +2,8 @@ package com.openkeys.keyboard
 
 import android.content.Context
 import java.io.File
-import java.util.TreeMap
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentSkipListMap
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.ln
@@ -21,7 +22,28 @@ class SuggestEngine(ctx: Context) {
         File(app.filesDir.path).listFiles { f -> f.name.startsWith("user_") }?.forEach { it.delete() }
         dicts.values.forEach { it.clearUser() }
     }
+
+    /** Language codes that have (or may have) learned words: every user_<code>.txt on disk, every loaded dictionary, and English. */
+    @Synchronized fun codes(): List<String> {
+        val out = LinkedHashSet<String>()
+        out.add("en")
+        app.filesDir.listFiles { f -> f.name.startsWith("user_") && f.name.endsWith(".txt") && !f.name.endsWith("_bi.txt") }
+            ?.forEach { out.add(it.name.removePrefix("user_").removeSuffix(".txt")) }
+        out.addAll(dicts.keys)
+        return out.toList()
+    }
+
+    companion object {
+        /**
+         * The engine the running keyboard uses. The settings app lives in the same process, so it edits learned words
+         * through this instance; otherwise the keyboard would later overwrite the edit from its in-memory copy.
+         */
+        @Volatile var live: SuggestEngine? = null
+    }
 }
+
+/** A word the user taught the keyboard (it is not in the built-in word list) and how often it was typed. */
+class LearnedWord(val word: String, val count: Int)
 
 /** Input for gesture typing: raw finger path + the centre of every letter key, all in view pixels. */
 class SwipeInput(val pts: FloatArray, val centers: Map<Char, FloatArray>, val keyW: Float)
@@ -41,8 +63,9 @@ class WordDict(ctx: Context, private val code: String, private val urbanOn: () -
     private var skIdx = IntArray(0)                       // sk[i] belongs to word bw[skIdx[i]]
     private val auto = HashMap<String, String>()          // roman -> Bangla autocorrect (Avro autodict)
     private var suffixes: List<String> = emptyList()      // Bangla suffixes (Avro suffix table)
-    private val user = TreeMap<String, Int>()
-    private val bigram = HashMap<String, HashMap<String, Int>>()
+    // Concurrent on purpose: the keyboard types on the main thread while the settings app lists / edits learned words.
+    private val user = ConcurrentSkipListMap<String, Int>()
+    private val bigram = ConcurrentHashMap<String, ConcurrentHashMap<String, Int>>()
     private val userFile = File(ctx.filesDir, "user_$code.txt")
     private val biFile = File(ctx.filesDir, "user_${code}_bi.txt")
     private var dirty = 0
@@ -102,7 +125,7 @@ class WordDict(ctx: Context, private val code: String, private val urbanOn: () -
                 val p = it.split("\t"); if (p.size >= 2) user[p[0]] = p[1].toIntOrNull() ?: 1
             }
             if (biFile.exists()) biFile.readLines().forEach {
-                val p = it.split("\t"); if (p.size >= 3) bigram.getOrPut(p[0]) { HashMap() }[p[1]] = p[2].toIntOrNull() ?: 1
+                val p = it.split("\t"); if (p.size >= 3) bigram.getOrPut(p[0]) { ConcurrentHashMap() }[p[1]] = p[2].toIntOrNull() ?: 1
             }
         } catch (e: Exception) { }
     }
@@ -131,7 +154,7 @@ class WordDict(ctx: Context, private val code: String, private val urbanOn: () -
         val hits = HashMap<String, Int>()
         var i = lower(p)
         while (i < bw.size && bw[i].startsWith(p)) { hits[bw[i]] = bf[i]; i++ }
-        for ((w, f) in user.subMap(p, p + '\uffff')) hits[w] = (hits[w] ?: 0) + f * 50 + 500
+        for ((w, f) in user.subMap(p, p + '\uffff')) if (f >= 2) hits[w] = (hits[w] ?: 0) + f * 50 + 500
         val bi = prev?.let { bigram[it.lowercase()] }
         return hits.entries.sortedByDescending { it.value + (bi?.get(it.key)?.let { c -> 3000 * c } ?: 0) }
             .map { it.key }.filter { it != p }.take(n).map { matchCase(prefix, it) }
@@ -166,7 +189,7 @@ class WordDict(ctx: Context, private val code: String, private val urbanOn: () -
             hits[w] = bf[skIdx[i]].toLong() * 10 - w.length * 400L + (if (w.startsWith(p)) 3000L else 0L)
             i++
         }
-        for ((w, f) in user.subMap(p, p + '\uffff')) hits[w] = (hits[w] ?: 0L) + f * 500L + 60000
+        for ((w, f) in user.subMap(p, p + '\uffff')) if (f >= 2) hits[w] = (hits[w] ?: 0L) + f * 500L + 60000
         // word + suffix ("বাংলাদেশকে"): when the stem is a known word, offer stem+suffix
         if (hits.size < n && p.length >= 3) for (s in suffixes) {
             if (s.length >= p.length - 1 || !p.endsWith(s)) continue
@@ -252,7 +275,7 @@ class WordDict(ctx: Context, private val code: String, private val urbanOn: () -
         val pb = p.toByteArray(Charsets.UTF_8)
         val hits = HashMap<String, Int>()
         for (i in m.top(pb, n * 6 + 8)) hits[m.word(i)] = m.freq(i)
-        for ((w, f) in user.subMap(p, p + '\uffff')) hits[w] = (hits[w] ?: 0) + f * 50 + 500
+        for ((w, f) in user.subMap(p, p + '\uffff')) if (f >= 2) hits[w] = (hits[w] ?: 0) + f * 50 + 500
         val bi = prev?.let { bigram[it.lowercase()] }
         if (bi != null) for (w in bi.keys) if (w.startsWith(p) && !hits.containsKey(w)) { val i = m.indexOf(w); hits[w] = if (i >= 0) m.freq(i) else 0 }
         val out = hits.entries.sortedByDescending { it.value + (bi?.get(it.key)?.let { c -> 3000 * c } ?: 0) }
@@ -329,6 +352,72 @@ class WordDict(ctx: Context, private val code: String, private val urbanOn: () -
         }
     }
 
+    // ---------------------------------------------------------------- where a suggestion comes from
+    /** A common word of the built-in list: never "learned", never coloured. */
+    private fun isCommon(w: String): Boolean {
+        val m = mainBin
+        if (m != null) { val i = m.indexOf(w); return i >= 0 && m.freq(i) >= m.commonMin }
+        return baseIndex(w) >= 0
+    }
+
+    /**
+     * Which list a suggestion belongs to, for the suggestion-bar colours:
+     * [SRC_NORMAL] built-in word (or anything unknown), [SRC_LEARNED] taught by the user, [SRC_ANIME], [SRC_URBAN].
+     * Learned beats anime / urban (it is the user's own word); the optional lists only count while they are switched on.
+     */
+    fun sourceOf(word: String): Int {
+        if (word.isEmpty()) return SRC_NORMAL
+        val w = word.lowercase()
+        if (isCommon(w)) return SRC_NORMAL
+        if ((user[w] ?: 0) >= 2) return SRC_LEARNED
+        if (animeOn()) animeBin?.let { if (it.indexOf(w) >= 0) return SRC_ANIME }
+        if (urbanOn()) urbanBin?.let { if (it.indexOf(w) >= 0) return SRC_URBAN }
+        return SRC_NORMAL
+    }
+
+    // ---------------------------------------------------------------- learned words (Settings -> Typing -> Learned words)
+    /** Words the user taught the keyboard (typed at least twice, or added by hand), most used first. */
+    fun learnedWords(): List<LearnedWord> =
+        user.entries.filter { it.value >= 2 && !isCommon(it.key) }.map { LearnedWord(it.key, it.value) }
+            .sortedWith(compareByDescending<LearnedWord> { it.count }.thenBy { it.word })
+
+    fun userCount(w: String): Int = user[w.lowercase()] ?: 0
+
+    private fun cleanWord(w: String): String {
+        val t = w.trim().lowercase()
+        require(t.isNotEmpty()) { "Type a word" }
+        require(t.length <= 40) { "That word is too long" }
+        require(t.all { it.isLetter() || it == '\'' || it == '\u200c' || it == '\u200d' || Character.getType(it).let { ty -> ty == Character.NON_SPACING_MARK.toInt() || ty == Character.COMBINING_SPACING_MARK.toInt() } }) { "Use letters only (no spaces or digits)" }
+        return t
+    }
+
+    /** Adds a word by hand (counts as used a few times so it is offered straight away). */
+    fun addLearned(word: String) {
+        val w = cleanWord(word)
+        user[w] = maxOf(user[w] ?: 0, 5)
+        flush()
+    }
+
+    /** Renames a learned word (its next-word history moves with it). [count] is kept. */
+    fun editLearned(old: String, new: String) {
+        val o = old.lowercase(); val n = cleanWord(new)
+        val c = maxOf(user[o] ?: 0, 2)
+        if (o != n) {
+            user.remove(o)
+            bigram.remove(o)?.let { m -> val t = bigram.getOrPut(n) { ConcurrentHashMap() }; for ((k, v) in m) t.merge(k, v) { a, b -> a + b } }
+            for (m in bigram.values) m.remove(o)?.let { v -> m.merge(n, v) { a, b -> a + b } }
+        }
+        user[n] = maxOf(c, user[n] ?: 0)
+        flush()
+    }
+
+    fun removeLearned(word: String) {
+        val w = word.lowercase()
+        user.remove(w); bigram.remove(w)
+        for (m in bigram.values) m.remove(w)
+        flush()
+    }
+
     // ---------------------------------------------------------------- next word
     fun next(prev: String, n: Int): List<String> {
         val l = bigram[prev.lowercase()]?.entries?.sortedByDescending { it.value }?.map { it.key }?.take(n) ?: emptyList()
@@ -359,7 +448,7 @@ class WordDict(ctx: Context, private val code: String, private val urbanOn: () -
         val w = word.lowercase()
         if (w.length < 2 || w.any { it.isDigit() }) return
         user[w] = (user[w] ?: 0) + 1
-        if (!prev.isNullOrEmpty()) bigram.getOrPut(prev.lowercase()) { HashMap() }.merge(w, 1) { a, b -> a + b }
+        if (!prev.isNullOrEmpty()) bigram.getOrPut(prev.lowercase()) { ConcurrentHashMap() }.merge(w, 1) { a, b -> a + b }
         if (++dirty >= 10) flush()
     }
 
@@ -486,6 +575,10 @@ class WordDict(ctx: Context, private val code: String, private val urbanOn: () -
     }
 
     companion object {
+        const val SRC_NORMAL = 0
+        const val SRC_LEARNED = 1
+        const val SRC_ANIME = 2
+        const val SRC_URBAN = 3
         private val SKEL: Map<Char, Char> = HashMap<Char, Char>().also { m ->
             for ((g, to) in listOf("ইঈিী" to 'ি', "উঊুূ" to 'ু', "নণ" to 'ন', "শষস" to 'স', "তটৎ" to 'ত', "থঠ" to 'থ', "দড" to 'দ',
                 "ধঢ" to 'ধ', "জয" to 'জ', "রড়ঢ়" to 'র', "অওো" to 'অ', "আা" to 'া', "এে" to 'ে', "ঐৈ" to 'ৈ', "ঔৌ" to 'ৌ',

@@ -38,6 +38,10 @@ export const Native = {
   kitchenBuildIndex: (): Promise<boolean> => N.kitchenBuildIndex(),
   kitchenClearCache: (): Promise<boolean> => N.kitchenClearCache(),
   clearUserDictionary: (): Promise<boolean> => N.clearUserDictionary(),
+  learnedWords: async (): Promise<{code: string; word: string; count: number}[]> => JSON.parse(await N.learnedWords()),
+  learnedAdd: (code: string, word: string): Promise<boolean> => N.learnedAdd(code, word),
+  learnedEdit: (code: string, oldWord: string, newWord: string): Promise<boolean> => N.learnedEdit(code, oldWord, newWord),
+  learnedDelete: (code: string, word: string): Promise<boolean> => N.learnedDelete(code, word),
   // plugins
   getPlugins: async (): Promise<any[]> => JSON.parse(await N.getPlugins()),
   getPluginCode: (id: string): Promise<string> => N.getPluginCode(id),

@@ -20,6 +20,10 @@ class SuggestionBar(ctx: Context) : LinearLayout(ctx) {
     interface Listener { fun onPick(s: String); fun onTool(name: String) }
 
     var listener: Listener? = null
+    /** Which list a suggestion comes from (WordDict.SRC_*); set by the keyboard. Used for the suggestion colours. */
+    var classifier: ((String) -> Int)? = null
+    private var colorsOn = false
+    private var srcColors = IntArray(4)     // indexed by WordDict.SRC_*
     private var theme = Theme.DARK
     private var suggestions: List<String> = emptyList()
     private var forceTools = false
@@ -129,6 +133,9 @@ class SuggestionBar(ctx: Context) : LinearLayout(ctx) {
     /** Which mode is active ("abc", "emoji", "clip", "piano"); its tool icon is drawn in the accent colour. */
     fun setMode(m: String) { mode = m; tintTools(); render() }
 
+    /** Colours for normal / learned / anime / urban suggestions (already fitted to the theme by the keyboard). */
+    fun setSuggestColors(on: Boolean, colors: IntArray) { colorsOn = on; srcColors = colors; render() }
+
     fun setSuggestions(l: List<String>) { suggestions = l; if (l.isEmpty()) forceTools = false; render() }
 
     fun setSearch(active: Boolean, q: String) {
@@ -148,7 +155,11 @@ class SuggestionBar(ctx: Context) : LinearLayout(ctx) {
         if (showSug) for (i in 0 until 3) {
             val sug = suggestions.getOrNull(i) ?: ""
             slots[i].text = sug
-            if (EmojiFont.isEmojiText(sug)) slots[i].setTypeface(EmojiFont.get(context), Typeface.NORMAL)   // chosen emoji font (Noto) for emoji suggestions
+            val emoji = EmojiFont.isEmojiText(sug)
+            var src = 0
+            if (colorsOn && sug.isNotEmpty() && !emoji) { try { src = classifier?.invoke(sug) ?: 0 } catch (e: Exception) { src = 0 } }
+            slots[i].setTextColor(if (colorsOn) srcColors.getOrElse(src) { theme.keyText } else theme.keyText)
+            if (emoji) slots[i].setTypeface(EmojiFont.get(context), Typeface.NORMAL)   // chosen emoji font (Noto) for emoji suggestions
             else slots[i].setTypeface(null, if (i == 1 && suggestions.size > 1) Typeface.BOLD else Typeface.NORMAL)
         }
     }

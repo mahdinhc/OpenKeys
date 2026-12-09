@@ -24,6 +24,13 @@ inserted into apps that accept them, otherwise copied back to the system clipboa
 one-handed mode · themes (light/dark/AMOLED/custom) · height/font/radius/spacing · haptics/sound ·
 input-type aware (Typing → *Show suggestions in*: **App decides** hides suggestions wherever an app asks, **Moderate** (default) also shows them in search bars and opted-out fields, **Everywhere** shows them in every text field except passwords and number/phone; Enter action icon).
 
+**Suggestions, learned words and colours.** Backspace into a word you already typed (or tap at its end) and the keyboard re-opens it, so completions and
+corrections come back (Typing → *Edit typed words with suggestions*). Undoing an auto-correction with backspace stops that word from being corrected again.
+A word you type twice is *learned*; **Typing → Learned words** lists them (search, add, rename, delete). Suggestions can be coloured by source (**Typing → Suggestion colors**):
+normal words use the theme text colour, anime words lime, Urban Dictionary words blue, learned words yellow; each colour is editable and, with *Match theme* on, is
+adjusted for contrast against the current theme (`Theme.fit`, mirrored in `src/sugColors.ts`). Because the anime list never repeats an Urban word (see `scripts/build_dict_bin.py`),
+famous names such as naruto are Urban-coloured when both lists are on.
+
 **Emoji Kitchen.** Emoji panel → the chef-hat button next to the emoticon button. Tap two emoji and the mashup sticker appears; tap it to send
 (inserted as an image where the app accepts it, otherwise copied to the clipboard). Modelled on emojikitchen.dev: the keyboard downloads the
 community pair list (`xsalazar/emoji-kitchen-backend` `metadata.json`, every valid pair with its exact gstatic URL) once, streams it into a compact

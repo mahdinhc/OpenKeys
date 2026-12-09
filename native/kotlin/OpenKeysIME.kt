@@ -76,6 +76,10 @@ class OpenKeysIME : InputMethodService(), KeyboardView.Listener, SuggestionBar.L
     private var lastCorrection: Pair<String, String>? = null
     private var lastWord = ""
     private var lastSwipe: String? = null
+    private var ownEditAt = 0L                // when the keyboard itself last edited the text (its own selection events must not re-open words)
+    private fun own() { ownEditAt = SystemClock.uptimeMillis() }
+    private var reopenedWord: String? = null     // a word re-opened for editing: committing it again unchanged must not count as typing it once more
+    private var rejectedFix: String? = null   // the word whose auto-correction the user just undid: do not correct it again on the next space
 
     // emoji search mode: typing goes into [query] instead of the editor
     private var searching = false
@@ -119,6 +123,7 @@ class OpenKeysIME : InputMethodService(), KeyboardView.Listener, SuggestionBar.L
         DevLog.session(this, "keyboard service created")
         DevLog.d(this, "IME", "onCreate")
         prefs = Prefs(this); repo = LayoutRepo(this); suggest = SuggestEngine(this)
+        SuggestEngine.live = suggest      // the settings app edits learned words through this instance
         suggest.urbanOn = { prefs.bool("urbanWords", false) }     // Settings -> Typing -> Urban Dictionary words
         suggest.animeOn = { prefs.bool("animeWords", false) }   // Settings -> Typing -> Anime & manga words
         Icons.load(this)
@@ -141,6 +146,7 @@ class OpenKeysIME : InputMethodService(), KeyboardView.Listener, SuggestionBar.L
         try { (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).removePrimaryClipChangedListener(clipListener) } catch (e: Exception) { }
         try { unregisterReceiver(voiceReceiver) } catch (e: Exception) { }
         suggest.flush(); TypeLog.flushNow(this)
+        if (SuggestEngine.live === suggest) SuggestEngine.live = null
         super.onDestroy()
     }
 
@@ -187,7 +193,7 @@ class OpenKeysIME : InputMethodService(), KeyboardView.Listener, SuggestionBar.L
     private fun buildInputView(): View {
         val mp = ViewGroup.LayoutParams.MATCH_PARENT
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; clipChildren = false; clipToPadding = false }
-        bar = SuggestionBar(this).also { it.listener = this }
+        bar = SuggestionBar(this).also { it.listener = this; it.classifier = { w -> dict?.sourceOf(w) ?: WordDict.SRC_NORMAL } }
         strip = EmojiResultStrip(this) { e ->
             lg(e); commitComposing(false); currentInputConnection?.commitText(e, 1); ClipStore.addEmoji(this, e)
         }
@@ -311,7 +317,7 @@ class OpenKeysIME : InputMethodService(), KeyboardView.Listener, SuggestionBar.L
         root.setPadding(0, 0, 0, dpi(prefs.int("bottomPad", 0).toFloat()))
         bar.setTools(topTools(), prefs.int("topIconSize", 50).coerceIn(30, 80) / 100f)
         bar.setPluginTools(pluginTools)
-        bar.applyTheme(seeThrough); piano.applyTheme(panelTheme); emoji.applyTheme(panelTheme); clip.applyTheme(panelTheme); strip.applyTheme(seeThrough); pp.applyTheme(panelTheme); cv.applyTheme(panelTheme)
+        bar.applyTheme(seeThrough); bar.setSuggestColors(prefs.bool("sugColors", true), suggestColors(theme)); piano.applyTheme(panelTheme); emoji.applyTheme(panelTheme); clip.applyTheme(panelTheme); strip.applyTheme(seeThrough); pp.applyTheme(panelTheme); cv.applyTheme(panelTheme)
         kb.apply {
             theme = this@OpenKeysIME.theme
             heightScale = prefs.int("heightScale", 100); fontScale = prefs.int("fontScale", 100)
@@ -339,7 +345,7 @@ class OpenKeysIME : InputMethodService(), KeyboardView.Listener, SuggestionBar.L
         if (pendingVoice != null) { main.post { flushVoice() }; main.postDelayed({ flushVoice() }, 300) }
         DevLog.d(this, "IME", "onStartInputView pkg=${info.packageName} inputType=0x${Integer.toHexString(info.inputType)} imeOptions=0x${Integer.toHexString(info.imeOptions)} restarting=$restarting viewReady=$viewReady")
         if (!viewReady) return   // the view failed to build (see errorView) - nothing to drive
-        composing.setLength(0); lastCorrection = null; lastSwipe = null; lastWord = ""
+        composing.setLength(0); lastCorrection = null; lastSwipe = null; lastWord = ""; rejectedFix = null; reopenedWord = null
         pluginSug = emptyList(); lastSugKey = ""
         searching = false; query.setLength(0); strip.visibility = View.GONE; bar.setSearch(false, "")
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
@@ -387,8 +393,14 @@ class OpenKeysIME : InputMethodService(), KeyboardView.Listener, SuggestionBar.L
         if (!viewReady) return
         if (plugins.hasHook("onSelection")) plugins.runAsync("onSelection", JSONObject().put("start", nss).put("end", nse).put("ctx", pluginCtx(true)))
         if (composing.isNotEmpty() && (cs == -1 || nss != ce)) {
-            composing.setLength(0); currentInputConnection?.finishComposingText(); updateSuggestions()
-        } else if (composing.isEmpty()) updateAutoCaps()
+            composing.setLength(0); reopenedWord = null; currentInputConnection?.finishComposingText(); updateSuggestions()
+            // tapped somewhere else while typing: once the editor has settled, re-open the word that is now at the cursor
+            if (nss == nse) main.postDelayed({ if (composing.isEmpty() && SystemClock.uptimeMillis() - ownEditAt > 250) syncWordAtCursor() }, 80)
+        } else if (composing.isEmpty()) {
+            updateAutoCaps()
+            // the user tapped (or moved the cursor) to the end of a word: bring its suggestions back
+            if (nss == nse && cs == -1 && ce == -1 && nss != oss && lastSwipe == null && SystemClock.uptimeMillis() - ownEditAt > 250) syncWordAtCursor()
+        }
     }
 
     // ------------------------------------------------------------ layout / panels
@@ -493,20 +505,22 @@ class OpenKeysIME : InputMethodService(), KeyboardView.Listener, SuggestionBar.L
 
     private fun display(): String = translit?.convert(composing.toString()) ?: composing.toString()
 
-    private fun learn(w: String) {
-        if (prefs.bool("learnWords", true) && !noFix) dict?.learn(w, lastWord)
+    private fun learn(w: String, count: Boolean = true) {
+        if (count && prefs.bool("learnWords", true) && !noFix) dict?.learn(w, lastWord)
         lastWord = w
     }
 
     private fun commitComposing(auto: Boolean) {
         if (composing.isEmpty()) return
         var w = display()
+        val again = reopenedWord != null && w == reopenedWord
+        reopenedWord = null
         lastCorrection = null
         if (auto && !noFix) {
             val sc = prefs.shortcuts()[w.lowercase()]
             if (sc != null) w = sc
             else if (translit != null && prefs.bool("autocorrect", true) && prefs.bool("suggestions", true)) dict?.autoCorrect(composing.toString())?.let { w = it }
-            else if (translit == null && prefs.bool("autocorrect", true) && prefs.bool("suggestions", true)) {
+            else if (translit == null && prefs.bool("autocorrect", true) && prefs.bool("suggestions", true) && !w.equals(rejectedFix, true)) {
                 dict?.correct(w, lastWord)?.let { c -> val fixed = matchCase(w, c); lastCorrection = w to fixed; w = fixed }
             }
             if (plugins.hasHook("onCommit")) {
@@ -516,7 +530,86 @@ class OpenKeysIME : InputMethodService(), KeyboardView.Listener, SuggestionBar.L
         }
         currentInputConnection?.commitText(w, 1)
         composing.setLength(0)
-        learn(w)
+        rejectedFix = null
+        learn(w, !again)
+    }
+
+    // ------------------------------------------------------------ editing a word that is already typed
+    /** The word that ends right before the whitespace at the end of [text] ("hello mang " -> "mang"); "" when there is none. */
+    private fun prevWordOf(text: String): String {
+        var e = text.length
+        while (e > 0 && text[e - 1].isWhitespace() && text[e - 1] != '\n') e--
+        if (e == text.length || e == 0) return ""
+        var i = e
+        while (i > 0) { val cp = text.codePointBefore(i); if (!isWordCp(cp)) break; i -= Character.charCount(cp) }
+        return text.substring(i, e).trimStart('\'')
+    }
+
+    /**
+     * Gboard-style re-editing. When the cursor is at the end of an already typed word (after backspacing into it, or after
+     * tapping there) the word becomes the composing text again, so the suggestion bar offers completions and corrections
+     * for it just as if it was being typed. Otherwise only the context for next-word prediction is refreshed.
+     * Returns true when a word was re-opened.
+     */
+    private fun syncWordAtCursor(): Boolean {
+        if (!viewReady || searching || composing.isNotEmpty() || noSuggest || translit != null) return false
+        if (!prefs.bool("suggestions", true)) return false
+        val ic = currentInputConnection ?: return false
+        if (!ic.getSelectedText(0).isNullOrEmpty()) return false
+        val before = ic.getTextBeforeCursor(64, 0)?.toString() ?: return false
+        if (before.isEmpty()) { lastWord = ""; updateSuggestions(); return false }
+        var reopened = false
+        if (prefs.bool("reEdit", true)) {
+            val after = ic.getTextAfterCursor(1, 0)?.toString().orEmpty()
+            val midWord = after.isNotEmpty() && isWordCp(after.codePointAt(0))
+            var i = before.length
+            while (i > 0) { val cp = before.codePointBefore(i); if (!isWordCp(cp)) break; i -= Character.charCount(cp) }
+            while (i < before.length && before[i] == '\'') i++                 // 'quoted -> quoted
+            val w = before.substring(i)
+            val pc = if (i > 0) before[i - 1] else ' '
+            val glued = pc.isDigit() || pc == '@' || pc == '_' || pc == '/' || pc == '\\' || pc == '#' ||
+                (pc == '.' && i > 1 && before[i - 2].isLetter())                  // e-mail, url, file name, version number: not a word
+            if (!midWord && !glued && w.isNotEmpty() && w.length <= 40 && i < before.length && isWordInput(w)) {
+                ic.beginBatchEdit()
+                ic.deleteSurroundingText(w.length, 0)
+                ic.setComposingText(w, 1)
+                ic.endBatchEdit()
+                composing.setLength(0); composing.append(w); reopenedWord = w
+                lastCorrection = null; lastSwipe = null
+                lastWord = prevWordOf(before.substring(0, i) + " ")
+                reopened = true
+            }
+        }
+        if (!reopened) lastWord = prevWordOf(before)
+        updateSuggestions()
+        return reopened
+    }
+
+    /** Backspace on already committed text: deletes one letter or space and re-opens the word that is now before the cursor. */
+    private fun deleteAndReopen(ic: android.view.inputmethod.InputConnection): Boolean {
+        if (noSuggest || translit != null || !prefs.bool("suggestions", true) || !prefs.bool("reEdit", true)) return false
+        val last = ic.getTextBeforeCursor(1, 0)?.toString()?.lastOrNull() ?: return false
+        if (Character.isSurrogate(last) || !(last == ' ' || isWordCp(last.code))) return false
+        ic.beginBatchEdit()          // one editor update for delete + re-open, so no stale selection event can cancel the re-opened word
+        try { ic.deleteSurroundingText(1, 0); syncWordAtCursor() } finally { ic.endBatchEdit() }
+        return true
+    }
+
+    /** Suggestion colours (normal, learned, anime, urban), each fitted to the theme so it stays readable. */
+    private fun suggestColors(t: Theme): IntArray {
+        val light = Theme.lum(t.bg) > 0.5
+        val fit = prefs.bool("sugColorFit", true)
+        fun pick(key: String, dark: String, lite: String): Int {
+            val custom = Theme.parseHex(prefs.str(key, ""))
+            val base = custom ?: android.graphics.Color.parseColor(if (light) lite else dark)
+            return if (custom == null || fit) Theme.fit(base, t.bg) else base
+        }
+        val normal = Theme.parseHex(prefs.str("sugColorNormal", ""))?.let { if (fit) Theme.fit(it, t.bg) else it } ?: t.keyText
+        return intArrayOf(
+            normal,
+            pick("sugColorLearned", "#FFD83D", "#9A6B00"),
+            pick("sugColorAnime", "#7CFC00", "#2E7D00"),
+            pick("sugColorUrban", "#4DA3FF", "#0B57D0"))
     }
 
     private fun fixOnAuto() = prefs.bool("autocorrect", true)
@@ -589,7 +682,7 @@ class OpenKeysIME : InputMethodService(), KeyboardView.Listener, SuggestionBar.L
             return
         }
         val ic = currentInputConnection ?: return
-        lastSwipe = null; lg(text)
+        own(); lastSwipe = null; lg(text)
         if (plugins.hasHook("onText")) plugins.runAsync("onText", JSONObject().put("text", text).put("ctx", pluginCtx(false)))
         if (letterLayer && isWordInput(text)) {
             composing.append(text)
@@ -645,7 +738,7 @@ class OpenKeysIME : InputMethodService(), KeyboardView.Listener, SuggestionBar.L
 
     private fun onSpace() {
         val ic = currentInputConnection ?: return
-        lg(" ")
+        own(); lg(" ")
         lastSwipe = null
         val had = composing.isNotEmpty()
         commitComposing(true)
@@ -665,7 +758,7 @@ class OpenKeysIME : InputMethodService(), KeyboardView.Listener, SuggestionBar.L
     }
 
     private fun onEnter() {
-        lg("\n")
+        lg("\n"); own()
         commitComposing(true); lastCorrection = null; lastSwipe = null
         val ic = currentInputConnection ?: return
         val ei = currentInputEditorInfo ?: return
@@ -685,7 +778,7 @@ class OpenKeysIME : InputMethodService(), KeyboardView.Listener, SuggestionBar.L
             return
         }
         val ic = currentInputConnection ?: return
-        lastSwipe = null
+        own(); lastSwipe = null
         if (composing.isNotEmpty()) {
             composing.setLength(composing.length - 1)
             if (composing.isEmpty()) ic.commitText("", 1) else ic.setComposingText(display(), 1)
@@ -695,11 +788,13 @@ class OpenKeysIME : InputMethodService(), KeyboardView.Listener, SuggestionBar.L
             lastCorrection = null
             if (ic.getTextBeforeCursor(fixed.length + 1, 0)?.toString() == "$fixed ") {
                 ic.deleteSurroundingText(fixed.length + 1, 0)
-                composing.append(orig); ic.setComposingText(orig, 1); updateSuggestions(); return
+                composing.append(orig); ic.setComposingText(orig, 1)
+                rejectedFix = orig           // the user said no: do not correct it again on the next space
+                updateSuggestions(); return
             }
         }
         if (!ic.getSelectedText(0).isNullOrEmpty()) ic.commitText("", 1)
-        else sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+        else if (!deleteAndReopen(ic)) sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
         lastSpace = 0
     }
 
@@ -712,7 +807,7 @@ class OpenKeysIME : InputMethodService(), KeyboardView.Listener, SuggestionBar.L
     override fun onSwipe(input: SwipeInput, shifted: Boolean) {
         if (searching) return
         val ic = currentInputConnection ?: return
-        commitComposing(true)
+        own(); commitComposing(true)
         val c = dict?.swipe(input, 4, lastWord) ?: emptyList()
         if (c.isEmpty()) return
         lg("[swipe:" + c[0] + "]")
@@ -730,7 +825,7 @@ class OpenKeysIME : InputMethodService(), KeyboardView.Listener, SuggestionBar.L
     // ------------------------------------------------------------ SuggestionBar.Listener
     override fun onPick(s: String) {
         val ic = currentInputConnection ?: return
-        lg("[" + s + "]")
+        own(); lg("[" + s + "]")
         if (isEmojiStr(s)) {
             ClipStore.addEmoji(this, s)
             if (composing.isNotEmpty()) {
@@ -745,12 +840,18 @@ class OpenKeysIME : InputMethodService(), KeyboardView.Listener, SuggestionBar.L
         }
         if (composing.isNotEmpty()) {
             composing.setLength(0); lastCorrection = null
-            ic.commitText("$s ", 1); learn(s)
+            ic.commitText(s + trailingSpace(ic), 1); learn(s)
         } else {
             lastSwipe?.let { ic.deleteSurroundingText(it.length, 0) }
             ic.commitText("$s ", 1); lastSwipe = null; lastWord = s
         }
         updateSuggestions()
+    }
+
+    /** A space after a picked suggestion, unless the text that follows the cursor already starts with one (or with punctuation). */
+    private fun trailingSpace(ic: android.view.inputmethod.InputConnection): String {
+        val a = ic.getTextAfterCursor(1, 0)?.toString()
+        return if (a.isNullOrEmpty() || a[0].isLetterOrDigit()) " " else if (a[0].isWhitespace() || ",.!?;:)]}\u2026".indexOf(a[0]) >= 0) "" else " "
     }
 
     override fun onTool(name: String) {

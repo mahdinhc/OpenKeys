@@ -7,6 +7,7 @@ export type Config = {
   haptic: boolean; hapticMs: number; sound: boolean; longPressMs: number;
   suggestions: boolean; clipLargeText: boolean; suggestMode: 'strict' | 'moderate' | 'everywhere'; autocorrect: boolean; autoCap: boolean; doubleSpacePeriod: boolean;
   numberRow: boolean; swipeTyping: boolean; learnWords: boolean; emojiSuggest: boolean; urbanWords: boolean; animeWords: boolean;
+  reEdit: boolean; sugColors: boolean; sugColorFit: boolean; sugColorNormal: string; sugColorLearned: string; sugColorAnime: string; sugColorUrban: string;
   fontFamily: string; fontBold: boolean; fontItalic: boolean; customFontName: string;
   keyAlpha: number; keyBorder: number; keyShadow: boolean;
   bgName: string; bgPath: string; bgRev: number; bgFit: string; bgBlend: string;
@@ -35,6 +36,7 @@ export const DEFAULTS: Config = {
   haptic: true, hapticMs: 12, sound: false, longPressMs: 350,
   suggestions: true, clipLargeText: true, suggestMode: 'moderate', autocorrect: true, autoCap: true, doubleSpacePeriod: true,
   numberRow: true, swipeTyping: true, learnWords: true, emojiSuggest: true, urbanWords: false, animeWords: false,
+  reEdit: true, sugColors: true, sugColorFit: true, sugColorNormal: '', sugColorLearned: '', sugColorAnime: '', sugColorUrban: '',
   fontFamily: 'default', fontBold: false, fontItalic: false, customFontName: '',
   keyAlpha: 100, keyBorder: 0, keyShadow: true,
   bgName: '', bgPath: '', bgRev: 0, bgFit: 'cover', bgBlend: 'normal',

@@ -3,12 +3,18 @@ import {Alert, ScrollView, Text, TouchableOpacity, View} from 'react-native';
 import {Icon} from '../Icon';
 import {Native} from '../native';
 import {Btn, C, Card, Field, Segmented, Stepper, Toggle} from '../ui';
+import {PRESETS} from '../config';
+import {SUG_KINDS, SUG_SWATCHES, resolveSugColors, validHex} from '../sugColors';
+import LearnedWords from './LearnedWords';
 
 export default function Typing({cfg, update}: any) {
   const [trig, setTrig] = useState('');
   const [exp, setExp] = useState('');
   const [backup, setBackup] = useState('');
+  const [view, setView] = useState<'main' | 'words'>('main');
   const T = (k: string) => (v: boolean) => update({[k]: v});
+  const theme = cfg.theme === 'custom' ? cfg.colors : PRESETS[cfg.theme] || PRESETS.dark;
+  const sug = resolveSugColors(cfg, theme.bg, theme.keyText);
 
   const addShortcut = () => {
     if (!trig.trim() || !exp) return;
@@ -39,6 +45,8 @@ export default function Typing({cfg, update}: any) {
     catch (e: any) { Alert.alert('Import failed', String(e?.message || e)); }
   };
 
+  if (view === 'words') return <LearnedWords onBack={() => setView('main')} />;
+
   return (
     <ScrollView>
       <Card title="Writing">
@@ -65,8 +73,48 @@ export default function Typing({cfg, update}: any) {
         <Toggle label="Emoji suggestions" hint="Suggest emoji in the bar (heart → ❤️). With the OpenEmoji font, its own emoji too (guava, capybara …)" value={cfg.emojiSuggest} onChange={T('emojiSuggest')} />
         <Toggle label="Urban Dictionary words" hint="Slang, internet words and names (yeet, bruh, thicc). Added to suggestions and no longer auto-corrected. Off by default; may include crude words" value={!!cfg.urbanWords} onChange={T('urbanWords')} />
         <Toggle label="Anime & manga words" hint="Titles, characters and studios from anime and manga (naruto, shinigami, kawaii). Cleaned list: letters only, 3-12 letters. Off by default" value={!!cfg.animeWords} onChange={T('animeWords')} />
-        <Toggle label="Learn new words" value={cfg.learnWords} onChange={T('learnWords')} />
-        <Btn kind="ghost" title="Clear learned words" onPress={() => Native.clearUserDictionary().then(() => Alert.alert('Done', 'Learned words cleared.'))} />
+        <Toggle label="Edit typed words with suggestions" hint="Backspace into a word, or tap at its end, and its suggestions and corrections come back. Undoing an auto-correction also stops it from correcting the same word again" value={cfg.reEdit !== false} onChange={T('reEdit')} />
+        <Toggle label="Learn new words" hint="A word is offered as a suggestion once you have typed it twice" value={cfg.learnWords} onChange={T('learnWords')} />
+        <Btn title="Learned words — view, edit, delete" onPress={() => setView('words')} />
+        <Btn kind="ghost" title="Clear all learned words" onPress={() => Alert.alert('Clear all learned words?', 'The keyboard forgets every word it learned from you.', [
+          {text: 'Cancel', style: 'cancel'},
+          {text: 'Clear', style: 'destructive', onPress: () => Native.clearUserDictionary().then(() => Alert.alert('Done', 'Learned words cleared.'))},
+        ])} />
+      </Card>
+
+      <Card title="Suggestion colors">
+        <Toggle label="Color suggestions by source" hint="Normal words keep the theme's text color; anime, Urban Dictionary and learned words get their own color" value={cfg.sugColors !== false} onChange={T('sugColors')} />
+        {cfg.sugColors !== false && (
+          <>
+            <Toggle label="Match theme" hint="Adjusts each color so it stays readable on the current theme (lime turns darker on light themes)" value={cfg.sugColorFit !== false} onChange={T('sugColorFit')} />
+            <View style={{backgroundColor: theme.bg, borderRadius: 10, paddingVertical: 12, marginVertical: 6, flexDirection: 'row', justifyContent: 'space-around'}}>
+              {([['normal', 'hello'], ['anime', 'naruto'], ['urban', 'yeet'], ['learned', 'mypet']] as const).map(([k, w]) => (
+                <Text key={k} style={{color: sug[k], fontSize: 17, fontWeight: k === 'normal' ? '700' : '400'}}>{w}</Text>
+              ))}
+            </View>
+            {SUG_KINDS.map(k => {
+              const v: string = cfg[k.key] || '';
+              return (
+                <View key={k.kind} style={{marginTop: 6}}>
+                  <View style={{flexDirection: 'row', alignItems: 'center'}}>
+                    <View style={{width: 18, height: 18, borderRadius: 9, backgroundColor: sug[k.kind], marginRight: 8, borderWidth: 1, borderColor: C.line}} />
+                    <Text style={{color: C.text, fontSize: 15, flex: 1}}>{k.label}</Text>
+                    {!!v && <TouchableOpacity onPress={() => update({[k.key]: ''})}><Text style={{color: C.accent}}>Reset</Text></TouchableOpacity>}
+                  </View>
+                  <Text style={{color: C.sub, fontSize: 12}}>{v ? 'Custom color' : k.hint}</Text>
+                  <View style={{flexDirection: 'row', flexWrap: 'wrap', marginTop: 4}}>
+                    {SUG_SWATCHES.map(c => (
+                      <TouchableOpacity key={c} onPress={() => update({[k.key]: c})}
+                        style={{width: 26, height: 26, borderRadius: 13, backgroundColor: c, marginRight: 8, marginBottom: 4, borderWidth: v.toUpperCase() === c ? 3 : 1, borderColor: v.toUpperCase() === c ? C.accent : C.line}} />
+                    ))}
+                  </View>
+                  <Field value={v} onChangeText={(t: string) => update({[k.key]: t.trim()})} placeholder="#RRGGBB (empty = automatic)" maxLength={7} />
+                  {!!v && !validHex(v) && <Text style={{color: C.danger, fontSize: 12}}>Not a valid color yet. Use 6 hex digits, like #7CFC00.</Text>}
+                </View>
+              );
+            })}
+          </>
+        )}
       </Card>
 
       <Card title="Feedback">

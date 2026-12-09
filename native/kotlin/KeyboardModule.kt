@@ -219,9 +219,37 @@ class KeyboardModule(private val rc: ReactApplicationContext) : ReactContextBase
         Prefs(rc).touch(); p.resolve(true)
     } catch (e: Exception) { p.reject("E_IMPORT", e.message ?: "Invalid backup", e) }
 
+    /** The running keyboard's engine when there is one (so edits are not overwritten by its in-memory copy), else a throw-away one. */
+    private fun dictEngine(): SuggestEngine = SuggestEngine.live ?: SuggestEngine(rc)
+
     @ReactMethod fun clearUserDictionary(p: Promise) = try {
-        SuggestEngine(rc).clearUser(); p.resolve(true)
+        dictEngine().clearUser(); p.resolve(true)
     } catch (e: Exception) { p.reject("E_DICT", e) }
+
+    // ---- learned words (Settings -> Typing -> Learned words)
+    /** [{code, word, count}] for every language, most used first. */
+    @ReactMethod fun learnedWords(p: Promise) {
+        Thread {
+            try {
+                val e = dictEngine()
+                val a = JSONArray()
+                for (code in e.codes()) for (w in e.dict(code).learnedWords()) a.put(JSONObject().put("code", code).put("word", w.word).put("count", w.count))
+                p.resolve(a.toString())
+            } catch (t: Throwable) { p.reject("E_DICT", t.message ?: "Could not read learned words", t) }
+        }.start()
+    }
+
+    @ReactMethod fun learnedAdd(code: String, word: String, p: Promise) {
+        Thread { try { dictEngine().dict(code).addLearned(word); p.resolve(true) } catch (t: Throwable) { p.reject("E_DICT", t.message ?: "Could not add the word", t) } }.start()
+    }
+
+    @ReactMethod fun learnedEdit(code: String, old: String, new: String, p: Promise) {
+        Thread { try { dictEngine().dict(code).editLearned(old, new); p.resolve(true) } catch (t: Throwable) { p.reject("E_DICT", t.message ?: "Could not change the word", t) } }.start()
+    }
+
+    @ReactMethod fun learnedDelete(code: String, word: String, p: Promise) {
+        Thread { try { dictEngine().dict(code).removeLearned(word); p.resolve(true) } catch (t: Throwable) { p.reject("E_DICT", t.message ?: "Could not delete the word", t) } }.start()
+    }
 
     // ---- plugins (JavaScript files run by the keyboard, see plugins/README.md)
     @ReactMethod fun getPlugins(p: Promise) = try {
