@@ -1,9 +1,10 @@
-import React from 'react';
+import React, {useEffect, useState} from 'react';
 import {Image, ScrollView, Text, View} from 'react-native';
 import {Alert, TouchableOpacity} from 'react-native';
 import {BG_BLENDS, BG_FITS, EMOJI_GROUPS, FONTS, PRESETS, THEMES, TOP_TOOLS} from '../config';
 import {Native} from '../native';
 import KitchenCard from './KitchenCard';
+import {resolveTop} from '../topTools';
 import {Btn, Card, Chip, Field, Segmented, Stepper, Toggle} from '../ui';
 
 const COLOR_KEYS: [string, string][] = [
@@ -14,6 +15,10 @@ export default function Appearance({cfg, update}: any) {
   const colors = cfg.theme === 'custom' ? cfg.colors : PRESETS[cfg.theme] || PRESETS.dark;
   const pick = (t: string) => update(t === 'custom' ? {theme: t, colors: {...colors}} : {theme: t});
   const r = cfg.keyRadius;
+  const [known, setKnown] = useState<{id: string; glyph: string}[]>([]);
+  useEffect(() => { Native.getToolbarItems().then(setKnown); }, []);
+  const top = resolveTop(cfg, known);
+  const save = (order: string[], hidden: string[]) => update({topOrder: order, topHidden: hidden});
 
   return (
     <ScrollView>
@@ -121,21 +126,25 @@ export default function Appearance({cfg, update}: any) {
       </Card>
 
       <Card title="Top buttons">
-        <Text style={{color: '#9aa0a6', marginBottom: 4}}>Order, hide or show the buttons above the keyboard.</Text>
-        {(cfg.topTools || []).filter((k: string) => k !== 'abc').map((k: string, i: number, a: string[]) => {
-          const mv = (d: number) => { const n = [...a]; const j = i + d; if (j < 0 || j >= n.length) return; [n[i], n[j]] = [n[j], n[i]]; update({topTools: n}); };
-          const B = ({t, f}: any) => <TouchableOpacity onPress={f} style={{paddingHorizontal: 14, paddingVertical: 6}}><Text style={{color: '#8ab4f8', fontSize: 18}}>{t}</Text></TouchableOpacity>;
+        <Text style={{color: '#9aa0a6', marginBottom: 4}}>Order, hide or show the buttons above the keyboard, plugin buttons included. You can also do this on the keyboard itself: hold the keyboard button at its left end.</Text>
+        {top.items.map((it, i) => {
+          const off = top.hidden.includes(it.id);
+          const mv = (d: number) => { const n = top.items.map(x => x.id); const j = i + d; if (j < 0 || j >= n.length) return; [n[i], n[j]] = [n[j], n[i]]; save(n, top.hidden); };
+          const toggle = () => {
+            if (!off && top.items.length - top.hidden.length <= 1) { Alert.alert('Top buttons', 'Keep at least one button visible.'); return; }
+            save(top.items.map(x => x.id), off ? top.hidden.filter(h => h !== it.id) : [...top.hidden, it.id]);
+          };
+          const B = ({t, f}: any) => <TouchableOpacity onPress={f} style={{paddingHorizontal: 12, paddingVertical: 6}}><Text style={{color: '#8ab4f8', fontSize: 18}}>{t}</Text></TouchableOpacity>;
           return (
-            <View key={k} style={{flexDirection: 'row', alignItems: 'center'}}>
-              <Text style={{color: '#e8eaed', flex: 1}}>{(TOP_TOOLS.find(t => t[0] === k) || [k, k])[1]}</Text>
+            <View key={it.id} style={{flexDirection: 'row', alignItems: 'center', opacity: off ? 0.45 : 1}}>
+              <Text style={{color: '#e8eaed', flex: 1}} numberOfLines={1}>{it.label}</Text>
               <B t="▲" f={() => mv(-1)} /><B t="▼" f={() => mv(1)} />
-              <B t="✕" f={() => a.length > 1 && update({topTools: a.filter((x: string) => x !== k)})} />
+              <TouchableOpacity onPress={toggle} style={{paddingHorizontal: 10, paddingVertical: 6, minWidth: 58, alignItems: 'center'}}><Text style={{color: off ? '#9aa0a6' : '#8ab4f8', fontWeight: '600'}}>{off ? 'Show' : 'Hide'}</Text></TouchableOpacity>
             </View>
           );
         })}
-        <View style={{flexDirection: 'row', flexWrap: 'wrap', marginTop: 6}}>
-          {TOP_TOOLS.filter(t => !(cfg.topTools || []).includes(t[0])).map(t => <Chip key={t[0]} label={'+ ' + t[1]} on={false} onPress={() => update({topTools: [...(cfg.topTools || []).filter((k: string) => k !== 'abc'), t[0]]})} />)}
-        </View>
+        {top.items.every(i => !i.plugin) && <Text style={{color: '#9aa0a6', fontSize: 12, marginTop: 4}}>Plugin buttons appear here after the keyboard has been opened once with the plugin enabled.</Text>}
+        <Btn kind="ghost" title="Reset to default" onPress={() => update({topOrder: undefined, topHidden: undefined, topTools: ['emoji', 'clip', 'piano', 'settings']})} />
         <Stepper label="Button size" value={cfg.topIconSize} min={30} max={80} step={5} unit="%" onChange={(v: number) => update({topIconSize: v})} />
       </Card>
 

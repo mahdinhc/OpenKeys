@@ -11,13 +11,14 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 
 /**
  * Gboard-style top bar: [apps/back] [suggestions | tools | emoji-search field] [mic].
  * The apps button toggles the tool row even while suggestions are showing.
  */
 class SuggestionBar(ctx: Context) : LinearLayout(ctx) {
-    interface Listener { fun onPick(s: String); fun onTool(name: String) }
+    interface Listener { fun onPick(s: String); fun onTool(name: String); fun onToolsArranged(order: List<String>, hidden: Set<String>) }
 
     var listener: Listener? = null
     /** Which list a suggestion comes from (WordDict.SRC_*); set by the keyboard. Used for the suggestion colours. */
@@ -39,16 +40,19 @@ class SuggestionBar(ctx: Context) : LinearLayout(ctx) {
     private val searchIcon = IconView(ctx, "search", Theme.DARK.hint, 0.6f)
     private val query = TextView(ctx)
     private val slots = ArrayList<TextView>()
-    private val tools = ArrayList<IconView>()
 
     // NOTE: these MUST be declared before the init block below. Kotlin runs property initialisers and init blocks in
     // source order, and init calls setTools()/render(), which use them. Declared after init they were still null ->
     // NullPointerException in the constructor -> the keyboard crashed as soon as it launched.
-    private val toolNames = ArrayList<String>()
+    private val toolIds = ArrayList<String>()           // id of every view in toolRow, same order
+    private val toolViews = ArrayList<View>()
     private val toolScroll = HorizontalScrollView(ctx)
-    private val pluginViews = ArrayList<TextView>()
-    private var pluginTools: List<Pair<String, String>> = emptyList()
-    private var builtinTools: List<String> = listOf("emoji", "clip", "piano", "settings")
+    private var order: List<String> = TopTools.BUILTIN   // every button (hidden ones too), in order
+    private var hidden: Set<String> = setOf("hand")
+    private var pluginGlyph: Map<String, String> = emptyMap()   // "js:<key>" -> glyph
+    private var arranging = false
+    private var selected: String? = null
+    private val arrangeBtn = TextView(ctx)
     private var mode = "abc"
     private var iconScale = 0.5f
     private val toolIcons = mapOf("emoji" to "emoji", "clip" to "clipboard", "piano" to "piano", "hand" to "one_hand", "settings" to "settings")
@@ -57,8 +61,13 @@ class SuggestionBar(ctx: Context) : LinearLayout(ctx) {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         val h = ViewGroup.LayoutParams.MATCH_PARENT
+        left.setOnLongClickListener {
+            if (searching || arranging || mode != "abc") false
+            else { left.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); startArrange(); true }
+        }
         left.setOnClickListener {
-            if (searching) listener?.onTool("searchBack")
+            if (arranging) finishArrange()
+            else if (searching) listener?.onTool("searchBack")
             else if (mode != "abc") listener?.onTool("abc")
             else { forceTools = !forceTools; render() }
         }
@@ -73,7 +82,6 @@ class SuggestionBar(ctx: Context) : LinearLayout(ctx) {
             }
             slots.add(t); sugRow.addView(t, LayoutParams(0, h, 1f))
         }
-        setTools(listOf("emoji", "clip", "piano", "settings"))
         searchRow.gravity = Gravity.CENTER_VERTICAL
         query.textSize = 17f; query.maxLines = 1
         searchRow.addView(searchIcon, LayoutParams(ctx.dpi(36f), h))
@@ -89,45 +97,104 @@ class SuggestionBar(ctx: Context) : LinearLayout(ctx) {
         addView(center, LayoutParams(0, h, 1f))
 
         micBg.addView(mic, FrameLayout.LayoutParams(ctx.dpi(40f), ctx.dpi(40f), Gravity.CENTER))
-        micBg.setOnClickListener { listener?.onTool("mic") }
+        arrangeBtn.apply { gravity = Gravity.CENTER; textSize = 13f; typeface = Typeface.DEFAULT_BOLD; visibility = GONE }
+        micBg.addView(arrangeBtn, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        micBg.setOnClickListener { if (arranging) toggleSelectedHidden() else listener?.onTool("mic") }
         addView(micBg, LayoutParams(ctx.dpi(56f), h))
+        rebuildTools()
         render()
     }
 
-    fun setTools(names: List<String>, scale: Float = 0.5f) {
-        builtinTools = names; iconScale = scale
-        rebuildTools()
-    }
-
-    /** [key, icon] pairs contributed by plugins; shown after the built-in tools. */
-    fun setPluginTools(list: List<Pair<String, String>>) {
-        if (list == pluginTools) return
-        pluginTools = list
+    /**
+     * [order] = every button in order, [hidden] = the ones not shown, [plugin] = (key, glyph) of plugin buttons.
+     * While the user is arranging, the order / hidden set they are editing is kept.
+     */
+    fun setTools(order: List<String>, hidden: Set<String>, plugin: List<Pair<String, String>>, scale: Float = 0.5f) {
+        pluginGlyph = plugin.associate { ("js:" + it.first) to it.second }
+        iconScale = scale
+        if (!arranging) { this.order = order; this.hidden = hidden }
         rebuildTools()
     }
 
     private fun rebuildTools() {
         val h = ViewGroup.LayoutParams.MATCH_PARENT
         val w = context.dpi(48f)
-        toolRow.removeAllViews(); tools.clear(); toolNames.clear(); pluginViews.clear()
-        for (n in builtinTools) {
-            val ic = toolIcons[n] ?: continue
-            val v = IconView(context, ic, theme.hint, iconScale).also { it.setOnClickListener { listener?.onTool(n) } }
-            tools.add(v); toolNames.add(n); toolRow.addView(v, LayoutParams(w, h, 1f))
-        }
-        for ((key, glyph) in pluginTools) {
-            val v = TextView(context).apply {
-                gravity = Gravity.CENTER; text = glyph; textSize = 40f * iconScale; maxLines = 1; isClickable = true
-                setOnClickListener { listener?.onTool("js:" + key) }
+        toolRow.removeAllViews(); toolIds.clear(); toolViews.clear()
+        for (id in if (arranging) order else order.filter { it !in hidden }) {
+            val v: View
+            if (id.startsWith("js:")) {
+                val tv = TextView(context)
+                tv.gravity = Gravity.CENTER; tv.text = pluginGlyph[id] ?: "\u2022"; tv.textSize = 40f * iconScale; tv.maxLines = 1; tv.isClickable = true
+                v = tv
+            } else {
+                val icon = toolIcons[id] ?: continue
+                v = IconView(context, icon, theme.hint, iconScale)
             }
-            pluginViews.add(v); toolRow.addView(v, LayoutParams(w, h, 1f))
+            v.setOnClickListener { onToolTap(id) }
+            toolIds.add(id); toolViews.add(v); toolRow.addView(v, LayoutParams(w, h, 1f))
         }
         tintTools()
+        updateArrangeButton()
     }
 
     private fun tintTools() {
-        tools.forEachIndexed { i, v -> v.tint = if (toolNames[i] == mode) theme.accent else theme.hint; v.invalidate() }
-        pluginViews.forEach { it.setTextColor(theme.hint) }
+        toolViews.forEachIndexed { i, v ->
+            val id = toolIds[i]
+            val sel = arranging && id == selected
+            v.alpha = if (arranging && id in hidden) 0.35f else 1f
+            v.background = if (sel) GradientDrawable().apply {
+                cornerRadius = context.dpf(10f); setColor((theme.accent and 0xFFFFFF) or (70 shl 24)); setStroke(context.dpi(1.5f), theme.accent)
+            } else null
+            val c = if (sel || (!arranging && id == mode)) theme.accent else theme.hint
+            if (v is IconView) { v.tint = c; v.invalidate() } else if (v is TextView) v.setTextColor(c)
+        }
+    }
+
+    // ---------------------------------------------------------------- arrange mode (hold the keyboard button)
+    val isArranging get() = arranging
+
+    private fun startArrange() {
+        arranging = true; selected = null; forceTools = false
+        rebuildTools(); render()
+        Toast.makeText(context, "Tap a button, then tap where it should go. Use Hide / Show on the right. Tap \u2713 when done.", Toast.LENGTH_LONG).show()
+    }
+
+    /** Leaves arrange mode and reports the new order (the keyboard saves it). Safe to call when not arranging. */
+    fun finishArrange() {
+        if (!arranging) return
+        arranging = false; selected = null
+        rebuildTools(); render()
+        listener?.onToolsArranged(order, hidden)
+    }
+
+    private fun onToolTap(id: String) {
+        if (!arranging) { listener?.onTool(id); return }
+        val sel = selected
+        if (sel == null) selected = id
+        else if (sel == id) selected = null
+        else {
+            val l = order.toMutableList()
+            val to = l.indexOf(id)
+            l.remove(sel); l.add(minOf(to, l.size), sel)
+            order = l
+        }
+        rebuildTools()
+    }
+
+    private fun toggleSelectedHidden() {
+        val s = selected ?: run { Toast.makeText(context, "Tap a button first", Toast.LENGTH_SHORT).show(); return }
+        if (s in hidden) hidden = hidden - s
+        else {
+            if (order.count { it !in hidden } <= 1) { Toast.makeText(context, "Keep at least one button visible", Toast.LENGTH_SHORT).show(); return }
+            hidden = hidden + s
+        }
+        rebuildTools()
+    }
+
+    private fun updateArrangeButton() {
+        val s = selected
+        arrangeBtn.text = if (s != null && s in hidden) "Show" else "Hide"
+        arrangeBtn.alpha = if (s == null) 0.4f else 1f
     }
 
     /** Which mode is active ("abc", "emoji", "clip", "piano"); its tool icon is drawn in the accent colour. */
@@ -146,10 +213,12 @@ class SuggestionBar(ctx: Context) : LinearLayout(ctx) {
     }
 
     private fun render() {
-        left.set(if (searching) "back" else "keyboard", if (!searching && mode == "abc") theme.accent else theme.hint)
+        left.set(if (searching) "back" else if (arranging) "done" else "keyboard", if (arranging || (!searching && mode == "abc")) theme.accent else theme.hint)
         micBg.visibility = if (searching) GONE else VISIBLE
+        mic.visibility = if (arranging) GONE else VISIBLE
+        arrangeBtn.visibility = if (arranging) VISIBLE else GONE
         searchRow.visibility = if (searching) VISIBLE else GONE
-        val showSug = !searching && suggestions.isNotEmpty() && !forceTools && mode == "abc"
+        val showSug = !searching && !arranging && suggestions.isNotEmpty() && !forceTools && mode == "abc"
         sugRow.visibility = if (showSug) VISIBLE else GONE
         toolScroll.visibility = if (!searching && !showSug) VISIBLE else GONE
         if (showSug) for (i in 0 until 3) {
@@ -170,6 +239,7 @@ class SuggestionBar(ctx: Context) : LinearLayout(ctx) {
         tintTools()
         searchIcon.set("search", t.hint)
         mic.set("mic", t.keyText)
+        arrangeBtn.setTextColor(t.keyText)
         micBg.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(t.key) }
         val pad = context.dpi(4f)
         micBg.setPadding(pad, pad, pad, pad)

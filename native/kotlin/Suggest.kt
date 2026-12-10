@@ -18,6 +18,7 @@ class SuggestEngine(ctx: Context) {
     @Volatile var animeOn: () -> Boolean = { false }
     @Synchronized fun dict(code: String): WordDict = dicts.getOrPut(code) { WordDict(app, code, { urbanOn() }, { animeOn() }) }
     @Synchronized fun flush() = dicts.values.forEach { it.flush() }
+    @Synchronized fun reloadUser() = dicts.values.forEach { it.reloadUser() }
     @Synchronized fun clearUser() {
         File(app.filesDir.path).listFiles { f -> f.name.startsWith("user_") }?.forEach { it.delete() }
         dicts.values.forEach { it.clearUser() }
@@ -120,6 +121,10 @@ class WordDict(ctx: Context, private val code: String, private val urbanOn: () -
             }
         } catch (e: Exception) { }
         try { suffixes = ctx.assets.open("dict/${code}_suffix.txt").bufferedReader().readLines().filter { it.isNotBlank() }.sortedByDescending { it.length } } catch (e: Exception) { }
+        loadUser()
+    }
+
+    private fun loadUser() {
         try {
             if (userFile.exists()) userFile.readLines().forEach {
                 val p = it.split("\t"); if (p.size >= 2) user[p[0]] = p[1].toIntOrNull() ?: 1
@@ -129,6 +134,9 @@ class WordDict(ctx: Context, private val code: String, private val urbanOn: () -
             }
         } catch (e: Exception) { }
     }
+
+    /** Forgets what is in memory and reads the learned words from disk again (after a backup was restored). */
+    fun reloadUser() { user.clear(); bigram.clear(); dirty = 0; loadUser() }
 
     // ---------------------------------------------------------------- lookup helpers
     private fun lower(p: String): Int {

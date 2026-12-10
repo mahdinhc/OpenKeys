@@ -16,7 +16,7 @@ export type Config = {
   emojiFont: 'system' | 'noto' | 'colr' | 'openemoji'; kitchenCacheMb: number; kitchenPrefetch: boolean; kitchenMetaUrl: string; kitchenSuggest: boolean; stickerOnHold: boolean;
   emojiCols: number; emojiSize: number; emojiHeaders: boolean; emojiRecents: boolean; emojiHidden: string[];
   devMode: boolean; devLog: boolean; keyLogScope: 'skipPasswords' | 'everything'; devDebugLog: boolean;
-  topTools: string[]; topIconSize: number; emojiHeight: number; pianoHeight: number;
+  topTools: string[]; topOrder?: string[]; topHidden?: string[]; topIconSize: number; emojiHeight: number; pianoHeight: number;
   pianoWave: string; pianoAttack: number; pianoDecay: number; pianoSustain: number; pianoRelease: number;
   pianoVolume: number; pianoCutoff: number; pianoVibRate: number; pianoVibDepth: number; pianoDetune: number; pianoGate: number;
   pianoKeys: number; pianoOctave: number; pianoBlackH: number; pianoBlackW: number; pianoLabels: boolean;

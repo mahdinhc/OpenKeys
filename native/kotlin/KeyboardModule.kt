@@ -28,6 +28,8 @@ class KeyboardModule(private val rc: ReactApplicationContext) : ReactContextBase
     private var savePromise: Promise? = null
     private var saveContent: String = ""
     private var openPromise: Promise? = null
+    private var backupPromise: Promise? = null
+    private var restorePromise: Promise? = null
     private val actListener: ActivityEventListener = object : BaseActivityEventListener() {
         override fun onActivityResult(a: Activity, req: Int, res: Int, data: Intent?) {
             if (req == 7702) { pickedBackground(res, data); return }
@@ -54,6 +56,26 @@ class KeyboardModule(private val rc: ReactApplicationContext) : ReactContextBase
                         if (bytes.size > 50_000_000) throw IllegalArgumentException("File is too large")
                         pr.resolve(String(bytes, Charsets.UTF_8))
                     } catch (e: Exception) { pr.reject("E_OPEN", e.message ?: "Could not read the file", e) }
+                }.start()
+                return
+            }
+            if (req == 7705) {
+                val pr = backupPromise ?: return; backupPromise = null
+                val uri: Uri? = data?.data
+                if (res != Activity.RESULT_OK || uri == null) { pr.resolve(""); return }
+                Thread {
+                    try { pr.resolve(rc.contentResolver.openOutputStream(uri, "wt")!!.use { FullBackup.export(rc, it) }.toString()) }
+                    catch (e: Throwable) { pr.reject("E_BACKUP", e.message ?: "Could not write the backup", e) }
+                }.start()
+                return
+            }
+            if (req == 7706) {
+                val pr = restorePromise ?: return; restorePromise = null
+                val uri: Uri? = data?.data
+                if (res != Activity.RESULT_OK || uri == null) { pr.resolve(""); return }
+                Thread {
+                    try { pr.resolve(rc.contentResolver.openInputStream(uri)!!.use { FullBackup.import(rc, it) }.toString()) }
+                    catch (e: Throwable) { pr.reject("E_RESTORE", e.message ?: "Could not read the backup", e) }
                 }.start()
                 return
             }
@@ -114,6 +136,26 @@ class KeyboardModule(private val rc: ReactApplicationContext) : ReactContextBase
             a.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 7704)
         } catch (e: Exception) { openPromise = null; p.reject("E_OPEN", e.message ?: "No file picker available", e) }
     }
+
+    /** Developer -> Backup: everything (settings, words, plugins, clipboard ...) into one zip the user picks a place for. Resolves "" if cancelled, else a summary JSON. */
+    @ReactMethod fun backupExportAll(name: String, p: Promise) {
+        val a = currentActivity ?: return p.reject("E_BACKUP", "No activity")
+        backupPromise = p
+        try {
+            a.startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip").putExtra(Intent.EXTRA_TITLE, name), 7705)
+        } catch (e: Exception) { backupPromise = null; p.reject("E_BACKUP", e.message ?: "No file picker available", e) }
+    }
+
+    @ReactMethod fun backupImportAll(p: Promise) {
+        val a = currentActivity ?: return p.reject("E_RESTORE", "No activity")
+        restorePromise = p
+        try {
+            a.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 7706)
+        } catch (e: Exception) { restorePromise = null; p.reject("E_RESTORE", e.message ?: "No file picker available", e) }
+    }
+
+    /** Plugin buttons the keyboard has seen (written when plugins load): [{id, glyph}]. */
+    @ReactMethod fun getToolbarItems(p: Promise) = p.resolve(try { File(rc.filesDir, "toolbar_known.json").readText() } catch (e: Exception) { "[]" })
 
     @ReactMethod fun clearBackground(p: Promise) { File(rc.filesDir, "bg").listFiles()?.forEach { it.delete() }; p.resolve(true) }
 

@@ -7,10 +7,10 @@ type Index = Record<string, Record<string, number>>;
 const fmt = (t: number) => { const d = new Date(t); const p = (n: number) => String(n).padStart(2, '0'); return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; };
 const err = (e: any) => Alert.alert('Error', String(e?.message || e));
 
-const SECTIONS: [string, string][] = [['debug', 'Debug'], ['keys', 'Key log'], ['emoji', 'Emoji'], ['search', 'Search']];
+const SECTIONS: [string, string][] = [['debug', 'Debug'], ['keys', 'Key log'], ['backup', 'Backup'], ['emoji', 'Emoji'], ['search', 'Search']];
 
 /** Developer options, one section at a time: Debug log · Key log (encrypted) · Emoji browser · Search tester. */
-export default function Developer({cfg, update}: any) {
+export default function Developer({cfg, update, reload}: any) {
   const [section, setSection] = useState<string>('debug');
   return (
     <ScrollView keyboardShouldPersistTaps="handled">
@@ -19,10 +19,52 @@ export default function Developer({cfg, update}: any) {
       </View>
       {section === 'debug' && <DebugLog cfg={cfg} update={update} />}
       {section === 'keys' && <KeyLogs cfg={cfg} update={update} />}
+      {section === 'backup' && <FullBackup reload={reload} />}
       {section === 'emoji' && <EmojiBrowser cfg={cfg} />}
       {section === 'search' && <SearchTester cfg={cfg} />}
       <View style={{height: 24}} />
     </ScrollView>
+  );
+}
+
+const describe = (r: any) => [
+  `${r.words} learned word${r.words === 1 ? '' : 's'}`, `${r.plugins} plugin${r.plugins === 1 ? '' : 's'}`, `${r.layouts} custom layout${r.layouts === 1 ? '' : 's'}`,
+  `${r.clipFiles} clipboard file${r.clipFiles === 1 ? '' : 's'}`, r.background ? 'background image' : '', r.font ? 'custom font' : '',
+].filter(Boolean).join(', ');
+
+/** One .zip with everything (except the key log): export it, or restore it and replace what is on this phone. */
+function FullBackup({reload}: any) {
+  const [busy, setBusy] = useState(false);
+  const doExport = async () => {
+    setBusy(true);
+    try {
+      const r = await Native.backupExportAll(`openkeys-backup-${new Date().toISOString().slice(0, 10)}.zip`);
+      if (r) Alert.alert('Backup saved', `Saved: ${describe(r)}, plus all settings, themes, shortcuts, clipboard history and emoji recents.`);
+    } catch (e) { err(e); }
+    setBusy(false);
+  };
+  const doImport = () => Alert.alert('Restore a backup?', 'This REPLACES your current settings, learned words, plugins, layouts and clipboard history with the ones in the backup file. The key log is not touched.', [
+    {text: 'Cancel', style: 'cancel'},
+    {text: 'Choose file', style: 'destructive', onPress: async () => {
+      setBusy(true);
+      try {
+        const r = await Native.backupImportAll();
+        if (r) { await reload?.(); Alert.alert('Backup restored', `Restored: ${describe(r)}, plus all settings and clipboard history. The keyboard picks it up right away.`); }
+      } catch (e) { err(e); }
+      setBusy(false);
+    }},
+  ]);
+  return (
+    <>
+      <Card title="Full backup">
+        <Text style={{color: C.sub, marginBottom: 6}}>
+          One file with everything you set up: all settings and themes, text shortcuts, custom layouts, plugins (code, on/off, settings and their saved data), learned words and next-word history, clipboard history and pins, emoji recents, your custom font and background image.
+        </Text>
+        <Text style={{color: C.sub, marginBottom: 6}}>Not included: the typing key log (it stays on this phone only) and downloaded caches (Emoji Kitchen, stickers), which rebuild themselves.</Text>
+        <Btn title={busy ? 'Working…' : 'Export everything (.zip)'} onPress={busy ? () => {} : doExport} />
+        <Btn kind="ghost" title="Import a backup (.zip)" onPress={busy ? () => {} : doImport} />
+      </Card>
+    </>
   );
 }
 

@@ -22,7 +22,7 @@ const BASE_TABS = [
 const DEV_TAB = ['dev', 'Developer', 'settings'] as const;
 
 export default function App() {
-  const {cfg, update} = useConfig();
+  const {cfg, update, reload} = useConfig();
   const [tab, setTab] = useState<string>('setup');
   const TABS: readonly (readonly [string, string, string])[] = cfg?.devMode ? [...BASE_TABS, DEV_TAB] : BASE_TABS;
   React.useEffect(() => { if (cfg && !cfg.devMode && tab === 'dev') setTab('setup'); }, [cfg, tab]);
@@ -43,7 +43,7 @@ export default function App() {
         {cfg && tab === 'type' && <Typing cfg={cfg} update={update} />}
         {cfg && tab === 'piano' && <Piano cfg={cfg} update={update} />}
         {cfg && tab === 'plug' && <Plugins />}
-        {cfg && cfg.devMode && tab === 'dev' && <Developer cfg={cfg} update={update} />}
+        {cfg && cfg.devMode && tab === 'dev' && <Developer cfg={cfg} update={update} reload={reload} />}
       </View>
       <View style={{flexDirection: 'row', borderTopWidth: 1, borderColor: C.line, backgroundColor: C.card}}>
         {TABS.map(([k, label, icon]) => (

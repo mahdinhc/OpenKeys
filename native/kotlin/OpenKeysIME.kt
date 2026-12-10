@@ -265,9 +265,21 @@ class OpenKeysIME : InputMethodService(), KeyboardView.Listener, SuggestionBar.L
         return root
     }
 
-    private fun topTools(): List<String> {
-        val a = prefs.cfg.optJSONArray("topTools") ?: return listOf("emoji", "clip", "piano", "settings")
-        return jsonStrings(a).filter { it != "abc" }
+    /** Order / visibility of the buttons above the keyboard (Appearance -> Top buttons, or hold the keyboard button). */
+    private fun applyTopTools() {
+        val (order, hidden) = TopTools.layout(prefs.cfg, pluginTools)
+        bar.setTools(order, hidden, pluginTools, prefs.int("topIconSize", 50).coerceIn(30, 80) / 100f)
+    }
+
+    override fun onToolsArranged(order: List<String>, hidden: Set<String>) {
+        try {
+            val o = JSONObject(prefs.raw())
+            val oldOrder = jsonStrings(o.optJSONArray("topOrder"))
+            val oldHidden = jsonStrings(o.optJSONArray("topHidden"))
+            o.put("topOrder", JSONArray(order + oldOrder.filter { it !in order }))                 // keep slots of plugin buttons that are not loaded right now
+            o.put("topHidden", JSONArray(hidden.toList() + oldHidden.filter { it !in order && it !in hidden }))
+            prefs.save(o.toString())
+        } catch (e: Exception) { DevLog.e(this, "IME", "saving the button order failed", e) }
     }
 
     private fun buildTypeface(): Typeface {
@@ -315,8 +327,7 @@ class OpenKeysIME : InputMethodService(), KeyboardView.Listener, SuggestionBar.L
         val seeThrough = if (img) theme.withBg(0) else theme
         val panelTheme = if (img) theme.withBg((theme.bg and 0xFFFFFF) or ((bgs.panels * 255 / 100) shl 24)) else theme
         root.setPadding(0, 0, 0, dpi(prefs.int("bottomPad", 0).toFloat()))
-        bar.setTools(topTools(), prefs.int("topIconSize", 50).coerceIn(30, 80) / 100f)
-        bar.setPluginTools(pluginTools)
+        applyTopTools()
         bar.applyTheme(seeThrough); bar.setSuggestColors(prefs.bool("sugColors", true), suggestColors(theme)); piano.applyTheme(panelTheme); emoji.applyTheme(panelTheme); clip.applyTheme(panelTheme); strip.applyTheme(seeThrough); pp.applyTheme(panelTheme); cv.applyTheme(panelTheme)
         kb.apply {
             theme = this@OpenKeysIME.theme
@@ -347,6 +358,7 @@ class OpenKeysIME : InputMethodService(), KeyboardView.Listener, SuggestionBar.L
         if (!viewReady) return   // the view failed to build (see errorView) - nothing to drive
         composing.setLength(0); lastCorrection = null; lastSwipe = null; lastWord = ""; rejectedFix = null; reopenedWord = null
         pluginSug = emptyList(); lastSugKey = ""
+        bar.finishArrange()   // a new field was focused while the buttons were being arranged: keep what was done
         searching = false; query.setLength(0); strip.visibility = View.GONE; bar.setSearch(false, "")
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
         val v = info.inputType and InputType.TYPE_MASK_VARIATION
@@ -1009,7 +1021,8 @@ class OpenKeysIME : InputMethodService(), KeyboardView.Listener, SuggestionBar.L
         }
         override fun pluginsLoaded(tools: List<Pair<String, String>>) {
             pluginTools = tools
-            if (viewReady) bar.setPluginTools(tools)
+            try { File(filesDir, "toolbar_known.json").writeText(JSONArray().also { a -> tools.forEach { a.put(JSONObject().put("id", "js:" + it.first).put("glyph", it.second)) } }.toString()) } catch (e: Exception) { }   // lets the settings app list plugin buttons
+            if (viewReady) applyTopTools()
         }
     }
 

@@ -2,6 +2,7 @@ import {NativeModules} from 'react-native';
 
 const N = NativeModules.OpenKeys;
 
+export type BackupSummary = {files: number; layouts: number; plugins: number; clipFiles: number; words: number; background: boolean; font: boolean};
 export type LayoutInfo = {id: string; name: string; builtin: boolean; overridden: boolean; layout: any};
 
 export const Native = {
@@ -38,6 +39,11 @@ export const Native = {
   kitchenBuildIndex: (): Promise<boolean> => N.kitchenBuildIndex(),
   kitchenClearCache: (): Promise<boolean> => N.kitchenClearCache(),
   clearUserDictionary: (): Promise<boolean> => N.clearUserDictionary(),
+  getToolbarItems: async (): Promise<{id: string; glyph: string}[]> => { try { return JSON.parse(await N.getToolbarItems()); } catch { return []; } },
+  /** Everything except the key log, into one .zip the user chooses. Resolves null if cancelled. */
+  backupExportAll: async (name: string): Promise<BackupSummary | null> => { const r = await N.backupExportAll(name); return r ? JSON.parse(r) : null; },
+  /** Replaces settings, words, plugins, layouts and clipboard with a backup .zip. Resolves null if cancelled. */
+  backupImportAll: async (): Promise<BackupSummary | null> => { const r = await N.backupImportAll(); return r ? JSON.parse(r) : null; },
   learnedWords: async (): Promise<{code: string; word: string; count: number}[]> => JSON.parse(await N.learnedWords()),
   learnedAdd: (code: string, word: string): Promise<boolean> => N.learnedAdd(code, word),
   learnedEdit: (code: string, oldWord: string, newWord: string): Promise<boolean> => N.learnedEdit(code, oldWord, newWord),

@@ -13,6 +13,9 @@ export function useConfig() {
       .catch(() => setCfg(DEFAULTS));
   }, []);
 
+  /** Reads the saved settings again (after a backup was restored). */
+  const reload = useCallback(() => Native.getConfig().then(c => { ref.current = {...DEFAULTS, ...c}; setCfg(ref.current); }).catch(() => {}), []);
+
   const update = useCallback((patch: Partial<Config>) => {
     ref.current = {...ref.current, ...patch};
     setCfg(ref.current);
@@ -20,5 +23,5 @@ export function useConfig() {
     timer.current = setTimeout(() => Native.setConfig(ref.current).catch(() => {}), 150);
   }, []);
 
-  return {cfg, update};
+  return {cfg, update, reload};
 }

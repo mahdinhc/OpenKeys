@@ -31,6 +31,14 @@ normal words use the theme text colour, anime words lime, Urban Dictionary words
 adjusted for contrast against the current theme (`Theme.fit`, mirrored in `src/sugColors.ts`). Because the anime list never repeats an Urban word (see `scripts/build_dict_bin.py`),
 famous names such as naruto are Urban-coloured when both lists are on.
 
+**Top buttons.** Hold the keyboard button (left end of the top bar) to arrange the buttons right on the keyboard: tap a button, then tap where it should go;
+the *Hide / Show* button on the right toggles it; tap the tick when done. Plugin buttons are included. The same list (order, hide / show, reset) is in Appearance → Top buttons.
+Saved as `topOrder` / `topHidden` (older `topTools` configs still work; see `TopTools.kt`).
+
+**Full backup.** Developer → Backup exports one `.zip` with everything except the key log and rebuildable caches: settings, shortcuts, custom layouts, plugins (code, switches,
+settings, saved data), learned words, clipboard history and pins, emoji recents, custom font, background image (`FullBackup.kt`). Importing replaces what is on the phone;
+the zip is unpacked and checked in a temporary folder first and only whitelisted paths are written, so a broken or hand-made file changes nothing.
+
 **Emoji Kitchen.** Emoji panel → the chef-hat button next to the emoticon button. Tap two emoji and the mashup sticker appears; tap it to send
 (inserted as an image where the app accepts it, otherwise copied to the clipboard). Modelled on emojikitchen.dev: the keyboard downloads the
 community pair list (`xsalazar/emoji-kitchen-backend` `metadata.json`, every valid pair with its exact gstatic URL) once, streams it into a compact
